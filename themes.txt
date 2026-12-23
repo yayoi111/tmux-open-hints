@@ -1,0 +1,7 @@
+yellow FFE07D
+mint 96EFCC
+blue 91C9FF
+lavender D5BAFF
+peach FFB493
+rose FF9DB8
+white ECEEF2
