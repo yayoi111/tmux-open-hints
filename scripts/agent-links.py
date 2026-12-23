@@ -72,7 +72,7 @@ def reply(agent, event):
         return event.get("prompt_response") or ""
     if agent == "cursor" and event.get("hook_event_name") == "afterAgentResponse":
         return event.get("text") or ""
-    if agent == "opencode" and event.get("type") == "assistant":
+    if agent in ("opencode", "generic") and event.get("type") == "assistant":
         return event.get("text") or ""
     return None
 
@@ -112,28 +112,36 @@ def tmux(*args):
     ).rstrip("\n")
 
 
-def target(agent):
+def target(agent, expected_command=None):
     # Prefer the launching pane. A shared CLI server may inherit a dead pane ID.
     fmt = "#{pane_id} #{pane_current_command} #{pane_in_mode}"
     source = os.environ.get("TMUX_PANE")
     rows = tmux("list-panes", "-a", "-F", fmt).splitlines()
     exact = [row for row in rows if row.split()[0] == source]
+    if agent == "generic":
+        # A custom client must identify its own pane. Never guess another
+        # pane based on a common runtime name such as node.
+        if not exact or not re.fullmatch(r"[a-zA-Z0-9_.+-]{1,128}", expected_command or ""):
+            return None
+        pattern = re.escape(expected_command)
+    else:
+        pattern = COMMANDS[agent]
     if not exact:
         rows = tmux("list-clients", "-F", fmt).splitlines()
     candidates = set()
     for row in exact or rows:
         pane, command, mode = row.split(" ", 2)
-        if mode == "0" and re.fullmatch(COMMANDS[agent], command):
+        if mode == "0" and re.fullmatch(pattern, command):
             candidates.add((pane, command))
     if len(candidates) == 1:
         return candidates.pop()
     return None
 
 
-def update(agent, event):
-    if agent not in COMMANDS or not os.environ.get("TMUX"):
+def update(agent, event, expected_command=None):
+    if (agent not in COMMANDS and agent != "generic") or not os.environ.get("TMUX"):
         return
-    owner = target(agent)
+    owner = target(agent, expected_command)
     if not owner:
         return
     message = reply(agent, event)
@@ -174,7 +182,7 @@ def update(agent, event):
                 return
     records = [label.encode().hex() + "=" + uri for label, uri in links.items()
                if visible.count(label) == 1]
-    if not records or target(agent) != owner:
+    if not records or target(agent, expected_command) != owner:
         return
     # Only URI-encoded paths and hex labels enter tmux. No transcript is stored.
     value = " ".join([command, str(int(time.time()) + 900), token, *records])
@@ -186,6 +194,8 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) == 2:
             update(sys.argv[1], json.load(sys.stdin))
+        elif len(sys.argv) == 3 and sys.argv[1] == "--command":
+            update("generic", json.load(sys.stdin), sys.argv[2])
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
         pass
     print('{"decision":"stop"}' if sys.argv[1:] == ["agy"] else "{}")

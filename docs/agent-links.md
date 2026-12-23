@@ -84,6 +84,14 @@ It skips child conversations, tool calls, and incomplete or failed turns.
 }
 ```
 
+### Pi
+
+Try the normal hint keys first. Pi can emit a terminal hyperlink for a
+local Markdown link. In Pi 1.11.0 with tmux 3.6b on macOS, the labels
+**HTML preview** and **CSV data** worked without a hook. We tested the
+interactive CLI with a local sample response. Other terminals or tmux
+versions may expose only the path or the label.
+
 ### Other clients
 
 The `gemini` adapter accepts the [Gemini CLI AfterAgent event](https://geminicli.com/docs/hooks/reference/)
@@ -92,6 +100,29 @@ event with `text` and `conversation_id` if the client emits it. An OpenCode
 plugin can pipe `{"type":"assistant","session_id":"...","text":"..."}`
 to the helper with the `opencode` argument. These are input formats for
 optional integrations. Availability depends on the client and version.
+
+### Integrating another CLI
+
+If a CLI sends only the underlined label to tmux, it can still provide
+the destination through a completion callback. Have the callback send
+one JSON object on standard input per completed reply. For example,
+if the foreground command in the pane is `demo-cli`, the callback can run
+
+```sh
+python3 -I -S ~/.local/share/tmux-open-hints/agent-links.py --command demo-cli <<'JSON'
+{"type":"assistant","session_id":"example","text":"[HTML preview](/tmp/report.html)"}
+JSON
+```
+
+In an integration, serialize the object with a JSON encoder and pipe it
+to the helper. Keep the reply out of the shell command. Use a stable
+session ID and send replies without links too, so old hints expire
+immediately. The callback must inherit `TMUX` and `TMUX_PANE` from the
+interactive CLI. The helper checks the literal foreground command name
+in that pane and never runs it. It does not search for another pane.
+
+If the CLI exposes no link destination, visible path, or completion
+callback, the plugin cannot infer a file from the label alone.
 
 ## What the helper matches
 

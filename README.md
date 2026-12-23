@@ -1,13 +1,15 @@
 # tmux-open-hints
 
-**Open links by their labels.** When a reply shows **HTML preview**, press
-**prefix**, then **f**, and type the letter beside the label to open the
-report. Hold **Shift** while typing the hint to copy the link.
+**Open links by their labels.** Jump straight from a coding agent's reply
+to a file in tmux.
+
+Press **prefix**, then **f**, and type the letter beside **HTML preview**
+to open the report. Hold **Shift** while typing the hint to copy the link.
 
 ![Press Ctrl+b, f, then a to open a local traffic report from the HTML preview label](agent-demo.gif)
 
 The demo shows a [sample reply](agent-demo.png) in tmux on Linux.
-[Set up links in coding assistants](docs/agent-links.md) to try this example.
+[Check the setup for your CLI](#links-in-coding-assistants).
 
 You can also open a URL in your browser or jump to `src/main.rs:42:7`
 in your editor.
@@ -102,11 +104,14 @@ label and the action uses the destination URL when tmux exposes it.
 
 ### Links in coding assistants
 
-If a reply shows **HTML demo** or **Chart** without the file path, the
-[optional document hook](docs/agent-links.md) can recover the destination
-from the latest reply in Codex CLI, Claude Code, or Antigravity CLI.
-Use the same hint keys to open the file or copy its URI. Visible paths
-and standard terminal hyperlinks work without the hook.
+Try **prefix**, then **f** in any CLI. Visible paths and URLs work directly.
+So do labeled links when tmux preserves their destinations. We tested
+**HTML preview** and **CSV data** in Pi 1.11.0 with tmux 3.6b without
+extra setup.
+
+If you see an underlined label without a hint, check the
+[optional setup for Codex CLI, Claude Code, and Antigravity CLI](docs/agent-links.md).
+For other clients, see [integrating another CLI](docs/agent-links.md#integrating-another-cli).
 
 ### Editor
 

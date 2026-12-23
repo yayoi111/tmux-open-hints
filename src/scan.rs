@@ -334,6 +334,22 @@ mod tests {
     }
 
     #[test]
+    fn pi_reply_links_keep_their_labels_and_local_destinations() {
+        let raw = concat!(
+            "Here is your \x1b[4m\x1b[38;5;4m\x1b]8;;file:///tmp/weekly.html\x1b\\",
+            "HTML preview\x1b[0m\x1b]8;;\x1b\\ and ",
+            "\x1b[4m\x1b[38;5;4m\x1b]8;;file:///tmp/weekly.csv\x1b\\",
+            "CSV data\x1b[0m\x1b]8;;\x1b\\.\n"
+        );
+        let hits = scan(raw, "Here is your HTML preview and CSV data.\n", 80, 1).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].target, "file:///tmp/weekly.html");
+        assert_eq!(spans(&hits[0]), [(13, 0, 12)]);
+        assert_eq!(hits[1].target, "file:///tmp/weekly.csv");
+        assert_eq!(spans(&hits[1]), [(30, 0, 8)]);
+    }
+
+    #[test]
     fn cli_auto_links_match_plain_ranges_without_changing_named_links() {
         let url = "https://example.org/atlas/pull/128";
         let plain = format!("  Preview   ({url}).\n");

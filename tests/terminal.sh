@@ -233,22 +233,29 @@ if command -v python3 >/dev/null; then
     message="[HTML demo]($work/demo file.html) | [Chart]($work/chart.png) | [Data]($work/timings.csv)"
     echo 'fn main() { std::thread::sleep(std::time::Duration::from_secs(60)) }' |
         rustc - -o "$work/mock"
-    for agent in codex claude agy gemini; do
+    for agent in codex claude agy gemini cursor-agent opencode demo-cli; do
         cp "$work/mock" "$work/$agent"
         inner new-window -n "mock-$agent" sh -c \
             "printf '  \\033[4m\\033[38;2;99;168;248mHTML demo\\033[0m | \\033[4mChart\\033[0m | \\033[4mData\\033[0m\\n'; exec '$work/$agent' 60"
         wait_for visible 'HTML demo | Chart | Data'
         pane=$(inner display-message -p '#{pane_id}')
+        adapter=("$agent")
         case "$agent" in
             codex|claude) payload="{\"hook_event_name\":\"Stop\",\"session_id\":\"test\",\"last_assistant_message\":\"$message\"}" ;;
             agy)
                 printf '{"type":"PLANNER_RESPONSE","status":"DONE","source":"MODEL","content":"%s"}\n' "$message" > "$log"
                 payload="{\"hookEventName\":\"Stop\",\"fullyIdle\":true,\"terminationReason\":\"NO_TOOL_CALL\",\"conversationId\":\"$conversation\",\"transcriptPath\":\"$log\"}" ;;
             gemini) payload="{\"hook_event_name\":\"AfterAgent\",\"session_id\":\"test\",\"prompt_response\":\"$message\"}" ;;
+            cursor-agent)
+                adapter=(cursor)
+                payload="{\"hook_event_name\":\"afterAgentResponse\",\"conversation_id\":\"test\",\"text\":\"$message\"}" ;;
+            opencode|demo-cli)
+                if [[ "$agent" == demo-cli ]]; then adapter=(--command "$agent"); fi
+                payload="{\"type\":\"assistant\",\"session_id\":\"test\",\"text\":\"$message\"}" ;;
         esac
         source_pane="$pane"
         if [[ "$agent" == codex ]]; then source_pane=%99999; fi
-        HOME="$work" TMUX="$server" TMUX_PANE="$source_pane" python3 -I -S "$script" "$agent" <<< "$payload" >/dev/null
+        HOME="$work" TMUX="$server" TMUX_PANE="$source_pane" python3 -I -S "$script" "${adapter[@]}" <<< "$payload" >/dev/null
         [[ $(inner show -pqv -t "$pane" @jump-agent-links) == "$agent "* ]]
         dry_jump test-ui "$pid" "$tty" "$pane" >"$work/answer" 2>&1 &
         job=$!

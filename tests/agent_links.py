@@ -55,6 +55,21 @@ class AgentLinks(unittest.TestCase):
         self.assertEqual(reply("cursor", {"hook_event_name": "afterAgentResponse", "text": "A"}), "A")
         self.assertEqual(reply("opencode", {"type": "assistant", "text": "B"}), "B")
 
+    def test_custom_commands_require_the_exact_pane_and_literal_name(self):
+        target = bridge["target"]
+        self.assertIsNone(reply("generic", {"type": "user", "text": "C"}))
+        self.assertEqual(reply("generic", {"type": "assistant", "text": "C"}), "C")
+        with patch.dict(target.__globals__, tmux=lambda *args: "%42 term.cli 0\n%7 node 0"):
+            self.assertEqual(target("generic", "term.cli"), ("%42", "term.cli"))
+            for name in [None, "node", ".*", "term.cli;id", "term.cli 0", "termXcli"]:
+                self.assertIsNone(target("generic", name))
+        with patch.dict(target.__globals__, tmux=lambda *args: "%7 term.cli 0"):
+            self.assertIsNone(target("generic", "term.cli"))
+        with patch.dict(target.__globals__, tmux=lambda *args: "%42 termXcli 0"):
+            self.assertIsNone(target("generic", "term.cli"))
+        with patch.dict(target.__globals__, tmux=lambda *args: "%42 term.cli 1"):
+            self.assertIsNone(target("generic", "term.cli"))
+
     def test_agy_reads_only_the_current_completed_turn(self):
         cid = "ae62c053-44fe-4a93-beca-789b15c6488e"
         path = self.home / ".gemini/antigravity-cli/brain" / cid / ".system_generated/logs/transcript.jsonl"
