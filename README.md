@@ -1,15 +1,16 @@
 # tmux-open-hints
 
-Open a link, jump to a line of code, or copy a commit hash without leaving
-the keyboard. Press **prefix**, then **f**. Type the letters next to the
-underlined text to open it, or hold **Shift** as you type to copy it.
+**Open links by their labels.** When a reply shows **HTML preview**, press
+**prefix**, then **f**, and type the letter beside the label to open the
+report. Hold **Shift** while typing the hint to copy the link.
 
-![Opening hints in tmux, copying a URL, and changing the hint color to mint](demo.gif)
+![Press Ctrl+b, f, then a to open a local traffic report from the HTML preview label](agent-demo.gif)
 
-The demo runs in tmux on Linux. The key labels in the status bar are part of
-the recording.
+The demo shows a [sample reply](agent-demo.png) in tmux on Linux.
+[Set up links in coding assistants](docs/agent-links.md) to try this example.
 
-![Median time to show three links over 40 runs on an Apple M4. tmux-open-hints took 100.7 ms, tmux-thumbs took 183.9 ms, and tmux-fzf-links took 240.5 ms.](benchmark.png)
+You can also open a URL in your browser or jump to `src/main.rs:42:7`
+in your editor.
 
 ## Install with TPM
 
@@ -72,6 +73,13 @@ Hints disappear after 20 seconds. To use `prefix J` instead of `prefix f`,
 add `set -g @jump-key J` before TPM starts and reload the configuration.
 The plugin takes over the key you choose. It leaves an existing `prefix T`
 binding alone unless you choose `T` as your hint key.
+
+<details>
+<summary>Watch a URL being copied and the hint color changing</summary>
+
+![Copying a URL and switching to mint hints in Linux tmux](demo.gif)
+
+</details>
 
 ## What opens and what gets copied?
 
@@ -196,6 +204,14 @@ macOS points in **top, right, bottom, left** order. Include the title bar.
 tmux set @jump-insets '38 2 2 2'
 tmux set -u @jump-insets  # Clear the session override
 ```
+
+## Time to display three visible URLs
+
+![Median time to show three links over 40 runs on an Apple M4. tmux-open-hints took 100.7 ms, tmux-thumbs took 183.9 ms, and tmux-fzf-links took 240.5 ms.](benchmark.png)
+
+Medians from 40 runs on one Apple M4. The test measures time to show
+choices for three visible URLs. It excludes the optional hook and the time
+to launch a viewer.
 
 ## Development
 
