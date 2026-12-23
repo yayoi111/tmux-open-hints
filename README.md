@@ -9,6 +9,8 @@ underlined text to open it, or hold **Shift** as you type to copy it.
 The demo runs in tmux on Linux. The key labels in the status bar are part of
 the recording.
 
+![Median time to show three links over 40 runs on an Apple M4. tmux-open-hints took 100.7 ms, tmux-thumbs took 183.9 ms, and tmux-fzf-links took 240.5 ms.](benchmark.png)
+
 ## Install with TPM
 
 Install the plugin on the machine that runs the tmux server. You need
