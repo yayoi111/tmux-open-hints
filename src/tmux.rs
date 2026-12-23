@@ -1,4 +1,5 @@
 //! All communication with the tmux server.
+use crate::agent_links::Links;
 use crate::config::Config;
 use crate::scan::{scan, Hit, ESCAPES};
 use crate::target::{FileTarget, TargetKind};
@@ -33,7 +34,7 @@ const CLIENT_FORMAT: &str = concat!(
     "#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}\t",
     "#{status-position}\t#{status}\t#{scroll_position}\t#{window_offset_x}\t#{window_offset_y}\t",
     "#{pane_in_mode}\t#{alternate_on}\t#{@jump-theme}\t#{@jump-insets}\t#{@jump-renderer}\t",
-    "#{pane_current_path}"
+    "#{pane_current_command}\t#{@jump-agent-links}\t#{pane_current_path}"
 );
 
 pub fn read(tty: &str, pane: &str) -> Result<(View, Config)> {
@@ -49,8 +50,8 @@ fn parse_client(clients: &str, tty: &str, pane: &str) -> Result<(View, Config)> 
     // Keep the working directory last so embedded tabs remain part of the path.
     let [tty, pane, pid, session, window, screen_cols, screen_rows, cell_width, cell_height,
         cols, rows, left, top, status_position, status, scroll, offset_x, offset_y, mode,
-        alternate, theme, insets, renderer, cwd]: [&str; 24] =
-        row.splitn(24, '\t').collect::<Vec<_>>().try_into()
+        alternate, theme, insets, renderer, command, options, cwd]: [&str; 26] =
+        row.splitn(26, '\t').collect::<Vec<_>>().try_into()
         .map_err(|_| "tmux did not report the pane dimensions.")?;
     let status_rows = match (status_position, status) {
         ("top", "off" | "0") => 0,
@@ -85,8 +86,18 @@ fn parse_client(clients: &str, tty: &str, pane: &str) -> Result<(View, Config)> 
     if pane.cols == 0 || pane.rows == 0 {
         return Err("The pane has no visible area.".into());
     }
+    let links = if pane.in_mode || pane.scroll != 0 {
+        Links::default()
+    } else {
+        Links::read(command, options)
+    };
     Ok((
-        View { client, grid, pane },
+        View {
+            client,
+            grid,
+            pane,
+            links,
+        },
         Config::new(theme, insets, renderer),
     ))
 }
@@ -141,7 +152,8 @@ pub fn capture(view: &View, capture_mode: CaptureMode) -> Result<Capture> {
         if let Some((cut, _)) = output.match_indices('\n').nth(view.pane.rows - 1) {
             let (raw, joined) = output.split_at(cut + 1);
             let plain = ESCAPES.replace_all(raw, "");
-            if let Some(mut hits) = scan(joined, &plain, view.pane.cols, view.pane.rows) {
+            let annotated = view.links.annotate(joined);
+            if let Some(mut hits) = scan(&annotated, &plain, view.pane.cols, view.pane.rows) {
                 hits.retain_mut(|h| {
                     if h.kind == TargetKind::Path && !h.target.contains('/') {
                         let file = FileTarget::parse(&h.target, &view.client.cwd);
@@ -218,7 +230,7 @@ pub fn open_popup(tty: &str, pane: &str, width: &str, height: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ROW: &str = "/dev/tty1\t%3\t7\t$2\t@5\t100\t50\t8\t16\t40\t30\t10\t2\ttop\t2\t0\t0\t0\t0\t0\tmint\t\tauto\t/work\tspace";
+    const ROW: &str = "/dev/tty1\t%3\t7\t$2\t@5\t100\t50\t8\t16\t40\t30\t10\t2\ttop\t2\t0\t0\t0\t0\t0\tmint\t\tauto\tcodex\t\t/work\tspace";
 
     #[test]
     fn view_identity_excludes_options_but_tracks_focus_and_layout() {

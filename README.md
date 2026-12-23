@@ -92,6 +92,14 @@ The underline shows exactly which text belongs to a hint, even when a URL
 wraps across rows. For OSC 8 hyperlinks, the underline follows the visible
 label and the action uses the destination URL when tmux exposes it.
 
+### Links in coding assistants
+
+If a reply shows **HTML demo** or **Chart** without the file path, the
+[optional document hook](docs/agent-links.md) can recover the destination
+from the latest reply in Codex CLI, Claude Code, or Antigravity CLI.
+Use the same hint keys to open the file or copy its URI. Visible paths
+and standard terminal hyperlinks work without the hook.
+
 ### Editor
 
 The plugin reads `$EDITOR` from the tmux environment. Use one executable

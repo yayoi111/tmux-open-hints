@@ -1,4 +1,5 @@
 //! Client identity and the mapping from pane cells to screen cells.
+use crate::agent_links::Links;
 use crate::scan::Hit;
 use std::path::PathBuf;
 
@@ -36,6 +37,7 @@ pub struct Viewport {
 #[derive(Debug, PartialEq)]
 pub struct View {
     pub client: Client,
+    pub links: Links,
     pub grid: Grid,
     pub pane: Viewport,
 }

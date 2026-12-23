@@ -213,6 +213,7 @@ mod tests {
         .unwrap();
 
         let mut view = View {
+            links: Default::default(),
             client: Client {
                 tty: String::new(),
                 pid: 10,

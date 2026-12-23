@@ -221,3 +221,57 @@ dry_jump key "$pid" "$tty" a
 wait "$job"
 grep -q '^ACTION .*https://example.org/live' "$work/live"
 echo "Live hint followed scrolling output."
+
+# Exercise the entire bridge without launching a model or opening real files.
+if command -v python3 >/dev/null; then
+    python3 -I -S tests/agent_links.py
+    script="$PWD/scripts/agent-links.py"
+    conversation=ae62c053-44fe-4a93-beca-789b15c6488e
+    log="$work/.gemini/antigravity-cli/brain/$conversation/.system_generated/logs/transcript.jsonl"
+    mkdir -p "$(dirname "$log")"
+    touch "$work/demo file.html" "$work/chart.png" "$work/timings.csv"
+    message="[HTML demo]($work/demo file.html) | [Chart]($work/chart.png) | [Data]($work/timings.csv)"
+    echo 'fn main() { std::thread::sleep(std::time::Duration::from_secs(60)) }' |
+        rustc - -o "$work/mock"
+    for agent in codex claude agy gemini; do
+        cp "$work/mock" "$work/$agent"
+        inner new-window -n "mock-$agent" sh -c \
+            "printf '  \\033[4m\\033[38;2;99;168;248mHTML demo\\033[0m | \\033[4mChart\\033[0m | \\033[4mData\\033[0m\\n'; exec '$work/$agent' 60"
+        wait_for visible 'HTML demo | Chart | Data'
+        pane=$(inner display-message -p '#{pane_id}')
+        case "$agent" in
+            codex|claude) payload="{\"hook_event_name\":\"Stop\",\"session_id\":\"test\",\"last_assistant_message\":\"$message\"}" ;;
+            agy)
+                printf '{"type":"PLANNER_RESPONSE","status":"DONE","source":"MODEL","content":"%s"}\n' "$message" > "$log"
+                payload="{\"hookEventName\":\"Stop\",\"fullyIdle\":true,\"terminationReason\":\"NO_TOOL_CALL\",\"conversationId\":\"$conversation\",\"transcriptPath\":\"$log\"}" ;;
+            gemini) payload="{\"hook_event_name\":\"AfterAgent\",\"session_id\":\"test\",\"prompt_response\":\"$message\"}" ;;
+        esac
+        source_pane="$pane"
+        if [[ "$agent" == codex ]]; then source_pane=%99999; fi
+        HOME="$work" TMUX="$server" TMUX_PANE="$source_pane" python3 -I -S "$script" "$agent" <<< "$payload" >/dev/null
+        [[ $(inner show -pqv -t "$pane" @jump-agent-links) == "$agent "* ]]
+        dry_jump test-ui "$pid" "$tty" "$pane" >"$work/answer" 2>&1 &
+        job=$!
+        wait_for grep -qs 'FRAME 2 0 9 .* a ' "$work/answer"
+        dry_jump key "$pid" "$tty" a
+        wait "$job"
+        grep '^ACTION ' "$work/answer" | grep -Fq 'demo%20file.html'
+        outer send-keys C-b f
+        wait_for visible 'a HTML demo'
+        outer send-keys S
+        wait_for copied "file://$work/chart.png"
+        wait_for visible 'HTML demo | Chart | Data'
+        if [[ "$agent" == codex ]]; then
+            dry_jump test-ui "$pid" "$tty" "$pane" >"$work/stale" 2>&1 &
+            job=$!
+            wait_for grep -qs FRAME "$work/stale"
+            HOME="$work" TMUX="$server" TMUX_PANE="$source_pane" python3 -I -S "$script" codex \
+                <<< '{"hook_event_name":"Stop","session_id":"test","last_assistant_message":"No files"}' >/dev/null
+            [[ -z $(inner show -pqv -t "$pane" @jump-agent-links) ]]
+            dry_jump key "$pid" "$tty" a
+            wait "$job"
+            ! grep -q '^ACTION ' "$work/stale" || exit 1
+        fi
+        echo "Local document hook passed for $agent."
+    done
+fi
