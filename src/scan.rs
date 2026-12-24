@@ -1,4 +1,4 @@
-use crate::target::TargetKind;
+use crate::target::{Target, TargetKind};
 use regex::Regex;
 use std::sync::LazyLock;
 use unicode_width::UnicodeWidthStr;
@@ -10,16 +10,26 @@ pub struct Span {
     pub width: usize,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct Hit {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Position {
     pub row: usize,
     pub col: usize,
+}
+
+/// Geometry shared by both renderers. No destination data belongs here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Layout {
+    pub position: Position,
     pub badge_width: usize,
     pub spans: Vec<Span>,
     pub before: usize,
     pub after: usize,
-    pub target: String,
-    pub kind: TargetKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Hit {
+    pub target: Target,
+    pub layout: Layout,
 }
 
 static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
@@ -29,7 +39,7 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
     r#"|(?P<id>\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"#,
     r#"|\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?\b|\b[0-9a-f]{7,64}\b"#,
     r#"|#[0-9a-f]{6}\b|\b0x[0-9a-f]+\b|\b[0-9]{4,}\b)"#,
-    r#"|(?P<path>(?:(?:[\w@.+~-]+)?/[\w@.+~/-]+|[\w-]+\.[a-z][\w+-]{0,9})(?::[0-9]+(?::[0-9]+)?)?)"#
+    r#"|(?P<path>(?:(?:[\w@.+~-]+)?/[\w@.+~/-]+|[\w-]+(?:\.[\w+-]+)*\.[a-z][\w+-]{0,9})(?::[0-9]+(?::[0-9]+)?)?)"#
 )).unwrap()
 });
 pub(crate) static ESCAPES: LazyLock<Regex> = LazyLock::new(|| {
@@ -186,14 +196,17 @@ impl Line<'_> {
             space
         };
         Some(Hit {
-            row: y,
-            col,
-            badge_width: width,
-            spans,
-            before,
-            after,
-            target: target.into(),
-            kind,
+            target: Target {
+                kind,
+                value: target.into(),
+            },
+            layout: Layout {
+                position: Position { row: y, col },
+                badge_width: width,
+                spans,
+                before,
+                after,
+            },
         })
     }
 }
@@ -218,9 +231,20 @@ fn trailing_space(suffix: &str, remaining: usize) -> (usize, usize) {
     }
 }
 
+#[cfg(test)]
+pub fn scan(joined: &str, physical: &str, cols: usize, height: usize) -> Option<Vec<Hit>> {
+    scan_with_links(joined, physical, cols, height, |_, _| false)
+}
+
 // The second, unjoined capture supplies exact row boundaries even when a wide
 // glyph was wrapped one cell early. Prefer losing a frame to guessing its row.
-pub fn scan(joined: &str, physical: &str, cols: usize, height: usize) -> Option<Vec<Hit>> {
+pub fn scan_with_links(
+    joined: &str,
+    physical: &str,
+    cols: usize,
+    height: usize,
+    uses_editor: impl Fn(&str, &str) -> bool,
+) -> Option<Vec<Hit>> {
     let rows: Vec<&str> = physical.split_terminator('\n').collect();
     if rows.len() != height || cols == 0 {
         return None;
@@ -242,6 +266,10 @@ pub fn scan(joined: &str, physical: &str, cols: usize, height: usize) -> Option<
             }
         };
         for (s, e, url) in &links {
+            if uses_editor(&text[*s..*e], url) {
+                add(*s, *e, url, TargetKind::EditorFile);
+                continue;
+            }
             // CLI auto-linkers sometimes include closing prose in both the
             // OSC 8 URI and label. Only trim when they are the same text.
             if &text[*s..*e] == url {
@@ -279,7 +307,7 @@ pub fn scan(joined: &str, physical: &str, cols: usize, height: usize) -> Option<
     if row != height {
         return None;
     }
-    hits.sort_by_key(|h| (h.kind, h.row, h.col));
+    hits.sort_by_key(|h| (h.target.kind, h.layout.position));
     Some(hits)
 }
 
@@ -290,7 +318,11 @@ mod tests {
         scan(&format!("{line}\n"), &format!("{line}\n"), 180, 1).unwrap()
     }
     fn spans(hit: &Hit) -> Vec<(usize, usize, usize)> {
-        hit.spans.iter().map(|s| (s.col, s.row, s.width)).collect()
+        hit.layout
+            .spans
+            .iter()
+            .map(|s| (s.col, s.row, s.width))
+            .collect()
     }
 
     #[test]
@@ -311,9 +343,11 @@ mod tests {
             ),
             ("src/test.rs:42:2", "src/test.rs:42:2"),
             ("README.md:12", "README.md:12"),
+            ("See refactor.diff.txt.", "refactor.diff.txt"),
+            ("(notes.v2.txt:8:5)", "notes.v2.txt:8:5"),
         ] {
             let hit = &sample(line)[0];
-            assert_eq!(hit.target, want);
+            assert_eq!(hit.target.value, want);
             let col = line[..line.find(want).unwrap()].width();
             assert_eq!(spans(hit), [(col, 0, want.width())]);
         }
@@ -329,7 +363,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(x.len(), 1);
-        assert_eq!((x[0].target.as_str(), x[0].col), ("https://e.org/pr/1", 5));
+        assert_eq!(
+            (x[0].target.value.as_str(), x[0].layout.position.col),
+            ("https://e.org/pr/1", 5)
+        );
         assert_eq!(spans(&x[0]), [(5, 0, 4)]);
     }
 
@@ -343,9 +380,9 @@ mod tests {
         );
         let hits = scan(raw, "Here is your HTML preview and CSV data.\n", 80, 1).unwrap();
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].target, "file:///tmp/weekly.html");
+        assert_eq!(hits[0].target.value, "file:///tmp/weekly.html");
         assert_eq!(spans(&hits[0]), [(13, 0, 12)]);
-        assert_eq!(hits[1].target, "file:///tmp/weekly.csv");
+        assert_eq!(hits[1].target.value, "file:///tmp/weekly.csv");
         assert_eq!(spans(&hits[1]), [(30, 0, 8)]);
     }
 
@@ -356,10 +393,10 @@ mod tests {
         let marked = format!("  Preview   (\x1b]8;id=link;{url}).\x1b\\{url}).\x1b]8;;\x1b\\\n");
         let hits = scan(&marked, &plain, 80, 1).unwrap();
         assert_eq!(hits, scan(&plain, &plain, 80, 1).unwrap());
-        assert_eq!(hits[0].target, url);
+        assert_eq!(hits[0].target.value, url);
         let named = format!("\x1b]8;;{url}.\x1b\\PR\x1b]8;;\x1b\\\n");
         let named = scan(&named, "PR\n", 80, 1).unwrap();
-        assert_eq!(named[0].target, format!("{url}."));
+        assert_eq!(named[0].target.value, format!("{url}."));
         assert_eq!(spans(&named[0]), [(0, 0, 2)]);
     }
 
@@ -372,9 +409,9 @@ mod tests {
             3,
         )
         .unwrap();
-        assert_eq!(x[0].target, "https://abcd/xyz");
+        assert_eq!(x[0].target.value, "https://abcd/xyz");
         assert_eq!(spans(&x[0]), [(0, 0, 10), (0, 1, 6)]);
-        assert_eq!(x[1].row, 2);
+        assert_eq!(x[1].layout.position.row, 2);
     }
 
     #[test]
@@ -386,7 +423,10 @@ mod tests {
             3,
         )
         .unwrap();
-        assert_eq!(x[0].target, "https://a\u{ff21}\u{ff22}\u{ff23}/abcdefgh");
+        assert_eq!(
+            x[0].target.value,
+            "https://a\u{ff21}\u{ff22}\u{ff23}/abcdefgh"
+        );
         assert_eq!(spans(&x[0]), [(2, 0, 9), (0, 1, 12), (0, 2, 3)]);
     }
 }

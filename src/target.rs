@@ -5,8 +5,22 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TargetKind {
     Url,
+    EditorFile,
     Path,
     Identifier,
+}
+
+/// Identity of a jump, independent of the terminal cells that display it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Target {
+    pub kind: TargetKind,
+    pub value: String,
+}
+
+impl Target {
+    pub fn is_candidate(&self, cwd: &Path) -> bool {
+        self.kind != TargetKind::Path || FileTarget::is_candidate(&self.value, cwd)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -26,6 +40,16 @@ fn split_number(value: &str) -> Option<(&str, u32)> {
 }
 
 impl FileTarget {
+    /// A path with a directory or source location is useful even outside
+    /// the project. Bare filenames and CLI key prompts need stronger evidence.
+    fn is_candidate(value: &str, cwd: &Path) -> bool {
+        if value.contains('/') && !value.eq_ignore_ascii_case("enter/esc") {
+            return true;
+        }
+        let file = Self::parse(value, cwd);
+        file.location.is_some() || file.path.exists()
+    }
+
     pub fn parse(value: &str, cwd: &Path) -> Self {
         let (name, location) = match split_number(value) {
             None => (value, None),
@@ -48,6 +72,16 @@ impl FileTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_prompts_are_not_missing_project_paths() {
+        let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(!FileTarget::is_candidate("enter/esc", cwd));
+        assert!(!FileTarget::is_candidate("Enter/Esc", cwd));
+        assert!(FileTarget::is_candidate("Cargo.toml", cwd));
+        assert!(FileTarget::is_candidate("missing.rs:42:7", cwd));
+        assert!(FileTarget::is_candidate("other/preview", cwd));
+    }
 
     #[test]
     fn only_numeric_suffixes_describe_a_location() {

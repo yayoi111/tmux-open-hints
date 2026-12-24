@@ -1,7 +1,8 @@
 //! Live overlay protocol and client-specific key socket.
 use super::display::{Attempt, Output};
-use super::{Session, Step, TIMEOUT};
+use super::{Key, Renderer, Session};
 use crate::config::Config;
+use crate::scan::Layout;
 use crate::tmux::{self, CaptureMode};
 use crate::view::View;
 use crate::Result;
@@ -11,7 +12,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::{fs::DirBuilderExt, net::UnixDatagram};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn dir() -> Result<PathBuf> {
     Ok(env::current_exe()?.parent().unwrap().to_path_buf())
@@ -56,14 +57,19 @@ pub fn key(pid: &str, tty: &str, key: &str) -> Result<()> {
 }
 
 // The renderer sees only letter codes and cell positions, never pane contents.
-fn frame<'a>(visible: impl Iterator<Item = (&'a crate::scan::Hit, &'a str)>) -> String {
+fn frame<'a>(visible: impl Iterator<Item = (&'a Layout, &'a str)>) -> String {
     let mut s = String::new();
-    for (hit, rest) in visible {
+    for (layout, rest) in visible {
         s.push_str(&format!(
             "{} {} {} {} {} {}",
-            hit.col, hit.row, hit.badge_width, hit.before, hit.after, rest
+            layout.position.col,
+            layout.position.row,
+            layout.badge_width,
+            layout.before,
+            layout.after,
+            rest
         ));
-        for span in &hit.spans {
+        for span in &layout.spans {
             s.push_str(&format!(" {} {} {}", span.col, span.row, span.width));
         }
         s.push(';');
@@ -74,16 +80,17 @@ fn frame<'a>(visible: impl Iterator<Item = (&'a crate::scan::Hit, &'a str)>) -> 
 
 fn start_overlay(
     guard: &mut Guard,
-    session: &Session,
+    client_pid: u32,
+    config: &Config,
     initial: &str,
     helper: PathBuf,
     geometry: Vec<String>,
 ) -> Result<()> {
     let child = Command::new(helper)
         .args(geometry)
-        .env("TMUX_JUMP_CLIENT_PID", session.view.client.pid.to_string())
-        .env("TMUX_JUMP_THEME", &session.config.theme)
-        .env("TMUX_JUMP_INSETS", &session.config.insets)
+        .env("TMUX_JUMP_CLIENT_PID", client_pid.to_string())
+        .env("TMUX_JUMP_THEME", &config.theme)
+        .env("TMUX_JUMP_INSETS", &config.insets)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -118,13 +125,20 @@ pub(super) fn run(view: View, config: Config, output: Output) -> Result<Attempt>
     };
     rx.set_read_timeout(Some(Duration::from_millis(95)))?;
 
-    let (mut session, _) = Session::start(view, config, CaptureMode::Screen)?;
+    let (session, _) = Session::start(view, CaptureMode::Screen)?;
     let initial = frame(session.visible());
     let dry = matches!(output, Output::Test);
     match output {
         Output::Test => println!("FRAME {}", initial.trim()),
         Output::Panel { helper, geometry } => {
-            if let Err(problem) = start_overlay(&mut guard, &session, &initial, helper, geometry) {
+            if let Err(problem) = start_overlay(
+                &mut guard,
+                session.view.client.pid,
+                &config,
+                &initial,
+                helper,
+                geometry,
+            ) {
                 // Escape can arrive while the helper checks the foreground window.
                 drop(guard);
                 rx.set_nonblocking(true)?;
@@ -138,68 +152,64 @@ pub(super) fn run(view: View, config: Config, output: Output) -> Result<Attempt>
             }
         }
     }
-    let started = Instant::now();
-    let mut refreshed = started;
-    let mut buf = [0u8; 32];
-    while started.elapsed() < TIMEOUT {
-        if let Some(child) = guard.overlay.as_mut() {
+    session.run(Native { guard, rx }, dry)?;
+    Ok(Attempt::Finished)
+}
+
+struct Native {
+    guard: Guard,
+    rx: UnixDatagram,
+}
+
+impl Renderer for Native {
+    fn read_key(&mut self) -> Result<Option<Key>> {
+        if let Some(child) = self.guard.overlay.as_mut() {
             if child.try_wait()?.is_some() {
-                break;
+                return Ok(Some(Key::Cancel));
             }
         }
-        match rx.recv(&mut buf) {
-            Ok(n) => {
-                let key = std::str::from_utf8(&buf[..n])?;
-                match session.press(key) {
-                    Step::Cancel => break,
-                    Step::Choose(idx) => {
-                        drop(guard);
-                        session.dispatch(idx, dry)?;
-                        return Ok(Attempt::Finished);
-                    }
-                    Step::Redraw => {}
-                }
-            }
+        let mut buf = [0u8; 32];
+        match self.rx.recv(&mut buf) {
+            Ok(n) => Ok(Some(Key::decode(&buf[..n]))),
             Err(e)
                 if matches!(
                     e.kind(),
                     io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
                 ) =>
             {
-                if refreshed.elapsed() < Duration::from_millis(175) {
-                    continue;
-                }
-                refreshed = Instant::now();
-
-                if !session.refresh()? {
-                    continue;
-                }
+                Ok(None)
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => Err(e.into()),
         }
-        let msg = frame(session.visible());
-        if let Some(child) = guard.overlay.as_mut() {
+    }
+
+    fn redraw<'a>(&mut self, visible: impl Iterator<Item = (&'a Layout, &'a str)>) -> Result<()> {
+        let msg = frame(visible);
+        if let Some(child) = self.guard.overlay.as_mut() {
             child.stdin.as_mut().unwrap().write_all(msg.as_bytes())?;
         } else {
             println!("FRAME {}", msg.trim());
         }
+        Ok(())
     }
-    Ok(Attempt::Finished)
 }
 
 #[cfg(test)]
 mod tests {
     use super::frame;
     use crate::scan::scan;
-    use crate::view::{Client, Grid, View, Viewport};
+    use crate::view::View;
 
     #[test]
     fn opaque_jump_target_is_not_given_to_panel() {
         let input = "(https://example.org/p).\n";
         let hits = scan(input, input, 45, 1).unwrap();
-        assert!(hits[0].after >= 3);
-        assert_eq!(hits[0].badge_width, hits[0].spans[0].width + 2);
-        assert!(!frame(hits.iter().zip(["a"])).contains("example"));
+        assert!(hits[0].layout.after >= 3);
+        assert_eq!(
+            hits[0].layout.badge_width,
+            hits[0].layout.spans[0].width + 2
+        );
+        assert!(!frame(hits.iter().map(|h| &h.layout).zip(["a"])).contains("example"));
     }
 
     #[test]
@@ -212,49 +222,22 @@ mod tests {
         )
         .unwrap();
 
-        let mut view = View {
-            links: Default::default(),
-            client: Client {
-                tty: String::new(),
-                pid: 10,
-                session: "$1".into(),
-                window: "@1".into(),
-                pane: "%1".into(),
-                cwd: "/".into(),
-            },
-            grid: Grid {
-                cols: 80,
-                rows: 24,
-                cell_width: 17,
-                cell_height: 33,
-            },
-            pane: Viewport {
-                cols: 11,
-                rows: 3,
-                left: 13,
-                top: 5,
-                scroll: 0,
-                offset_x: 0,
-                offset_y: 2,
-                in_mode: false,
-                alternate: false,
-            },
-        };
+        let mut view = View::fixture();
         let mut clipped = hits.clone();
-        hits.retain_mut(|h| view.position(h));
+        hits.retain_mut(|h| view.project(&mut h.layout));
         assert_eq!(
-            frame(hits.iter().take(1).zip(["a"])),
+            frame(hits.iter().take(1).map(|h| &h.layout).zip(["a"])),
             "15 3 9 2 0 a 15 3 9 13 4 8;\n"
         );
         assert_eq!(
-            frame(hits.iter().skip(1).zip(["d"])),
+            frame(hits.iter().skip(1).map(|h| &h.layout).zip(["d"])),
             "13 5 8 0 3 d 13 5 8;\n"
         );
         view.pane.offset_x = 15;
         view.grid.cols = 7;
-        clipped.retain_mut(|h| view.position(h));
+        clipped.retain_mut(|h| view.project(&mut h.layout));
         assert_eq!(
-            frame(clipped.iter().take(1).zip(["a"])),
+            frame(clipped.iter().take(1).map(|h| &h.layout).zip(["a"])),
             "0 3 9 2 0 a 0 3 7 0 4 6;\n"
         );
     }

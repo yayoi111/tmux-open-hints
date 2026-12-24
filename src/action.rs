@@ -1,27 +1,29 @@
 //! Decide what the selection means before creating any child process.
-use crate::editor;
 use crate::platform::{launch, Desktop, OpenResult};
-use crate::scan::Hit;
-use crate::target::{FileTarget, Location, TargetKind};
+use crate::target::{FileTarget, Location, Target, TargetKind};
 use crate::tmux;
 use crate::view::Client;
 use crate::Result;
+use crate::{agent_links, editor};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Copy(String),
     Open(String),
-    Edit { path: PathBuf, location: Location },
+    Edit {
+        path: PathBuf,
+        location: Option<Location>,
+    },
 }
 
 impl Action {
-    pub fn resolve(hit: &Hit, cwd: &Path, copy: bool) -> Self {
-        let value = &hit.target;
+    pub fn resolve(target: &Target, cwd: &Path, copy: bool) -> Self {
+        let value = &target.value;
         if copy {
             return Self::Copy(value.clone());
         }
-        match hit.kind {
+        match target.kind {
             TargetKind::Url => {
                 let lower = value.to_ascii_lowercase();
                 if ["https://", "http://", "file:///"]
@@ -31,11 +33,22 @@ impl Action {
                     return Self::Open(value.clone());
                 }
             }
+            TargetKind::EditorFile => {
+                if let Some(path) = agent_links::checked_path(value) {
+                    return Self::Edit {
+                        path,
+                        location: None,
+                    };
+                }
+            }
             TargetKind::Path => {
                 let FileTarget { path, location } = FileTarget::parse(value, cwd);
                 // A file location explicitly requests an editor, even for a new buffer.
                 if let Some(location) = location.filter(|_| path.is_file() || !path.exists()) {
-                    return Self::Edit { path, location };
+                    return Self::Edit {
+                        path,
+                        location: Some(location),
+                    };
                 }
                 if path.exists() {
                     return Self::Open(path.to_string_lossy().into_owned());
@@ -64,9 +77,10 @@ impl Action {
                 }
                 Ok(())
             }
-            Self::Edit { path, location } => {
-                launch(editor::command(&client.window, &path, &location)?, dry)
-            }
+            Self::Edit { path, location } => launch(
+                editor::command(&client.window, &path, location.as_ref())?,
+                dry,
+            ),
             Self::Open(value) => open(&value, client, dry),
         }
     }
@@ -91,7 +105,7 @@ mod tests {
     fn action(raw: &str, copy: bool) -> Action {
         let line = format!("{raw}\n");
         let hits = scan(&line, &line, 80, 1).unwrap();
-        Action::resolve(&hits[0], Path::new(env!("CARGO_MANIFEST_DIR")), copy)
+        Action::resolve(&hits[0].target, Path::new(env!("CARGO_MANIFEST_DIR")), copy)
     }
 
     #[test]
@@ -102,10 +116,10 @@ mod tests {
             action(raw, false),
             Action::Edit {
                 path,
-                location: Location {
+                location: Some(Location {
                     line: 12,
                     column: Some(7)
-                }
+                })
             }
         );
         assert_eq!(action(raw, true), Action::Copy(raw.into()));

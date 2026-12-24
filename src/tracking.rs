@@ -41,26 +41,23 @@ pub fn match_targets<'a>(before: &[Hint], after: &'a [Hit]) -> Vec<Option<&'a Hi
     let mut counts = HashMap::new();
     let mut candidates = HashMap::new();
     for Hint { hit: h, .. } in before {
-        *counts.entry((h.kind, h.target.as_str())).or_insert(0usize) += 1;
+        *counts.entry(&h.target).or_insert(0usize) += 1;
     }
     for h in after {
-        candidates
-            .entry((h.kind, h.target.as_str()))
-            .or_insert_with(Vec::new)
-            .push(h);
+        candidates.entry(&h.target).or_insert_with(Vec::new).push(h);
     }
     before
         .iter()
         .map(|Hint { hit: h, .. }| {
-            let key = (h.kind, h.target.as_str());
-            let choices = candidates.get(&key)?;
-            if choices.len() == 1 && counts[&key] == 1 {
+            let key = &h.target;
+            let choices = candidates.get(key)?;
+            if choices.len() == 1 && counts[key] == 1 {
                 return Some(choices[0]);
             }
             choices
                 .iter()
                 .copied()
-                .find(|new| new.row == h.row && new.col == h.col)
+                .find(|new| new.layout.position == h.layout.position)
         })
         .collect()
 }

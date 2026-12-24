@@ -1,0 +1,27 @@
+Report|\e[1;4m\e[38;2;99;168;248mReport\n\e[0m
+Report|\e[0;1;4mReport
+Report|\e[4;1mReport\e[0m
+Report|\e[4:1mReport
+Report|\e[1;4;38;5;24mReport
+Report|\e[1;3;4;23mReport
+Report|\e[4;38;5;3mReport
+|\e[1mReport
+|\e[1;4;24mReport
+|\e[4;0mReport
+|\e[38;5;4mReport
+|\e[38;2;0;4;1mReport
+|\e[4:0mReport
+|\e[1;3;4mReport
+|\e[3m\e[1;4mReport
+|\e[4;38;2;0mReport
+|\e[4:9mReport
+Dashboard|  \e[1;3m\e[38;2;194;134;63m### \e[4m\e[38;2;99;168;248mDashboard\e[0m
+Dashboard|\e[3m# \e[4mDashboard
+Dashboard|\e[3m###### \e[4mDashboard
+|\e[3m####### \e[4mDashboard
+|\e[1;3m### Dashboard
+|\e[1;3;4m### Dashboard
+|\e[1;3m### \n\e[4mDashboard
+|\e[1;3;4m### \e[34mDashboard
+|\e]8;;https://example.org\e\\e[4mNative\e[0m\e]8;;\e\
+First Second|\e[4mFirst\e[0m | \e[4mSecond\e[0m

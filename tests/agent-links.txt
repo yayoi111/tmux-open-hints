@@ -1,0 +1,3 @@
+codex 1700000600 0123456789abcdef 50726576696577=file:///tmp/old.html 44617461=file:///tmp/report%7Cdata.csv
+codex 1700000900 0123456789abcdef 50726576696577=file:///tmp/new.html 436861727420e29885=file:///tmp/a%20b.png|codex 1700000600 0123456789abcdef 50726576696577=file:///tmp/old.html 44617461=file:///tmp/report%7Cdata.csv
+codex 1700000910 0123456789abcdef|codex 1700000900 0123456789abcdef 50726576696577=file:///tmp/new.html 436861727420e29885=file:///tmp/a%20b.png|codex 1700000600 0123456789abcdef 50726576696577=file:///tmp/old.html 44617461=file:///tmp/report%7Cdata.csv

@@ -6,7 +6,7 @@ use std::env;
 use std::path::Path;
 use std::process::Command;
 
-pub fn command(window: &str, path: &Path, location: &Location) -> Result<Command> {
+pub fn command(window: &str, path: &Path, location: Option<&Location>) -> Result<Command> {
     let editor = env::var("EDITOR").unwrap_or_default();
     build(&editor, window, path, location)
 }
@@ -28,13 +28,19 @@ fn executable_name(editor: &str) -> Result<&str> {
         .ok_or_else(|| "Invalid EDITOR executable.".into())
 }
 
-fn build(editor: &str, window: &str, path: &Path, location: &Location) -> Result<Command> {
+fn build(editor: &str, window: &str, path: &Path, location: Option<&Location>) -> Result<Command> {
     let name = executable_name(editor)?;
     let mut cmd = match name {
         "code" | "code-insiders" | "codium" | "cursor" | "zed" => Command::new(editor),
         _ => tmux::editor_window(window, name, editor),
     };
-    let Location { line, column } = location;
+    let Some(Location { line, column }) = location else {
+        if matches!(name, "nvim" | "vim") {
+            cmd.arg("--");
+        }
+        cmd.arg(path);
+        return Ok(cmd);
+    };
     match name {
         "nvim" | "vim" => {
             let position = match column {
@@ -77,10 +83,10 @@ mod tests {
             editor,
             "@5",
             Path::new("/tmp/a file"),
-            &Location {
+            Some(&Location {
                 line: 12,
                 column: Some(7),
-            },
+            }),
         )
         .unwrap();
         std::iter::once(cmd.get_program())
@@ -117,10 +123,10 @@ mod tests {
             "vim",
             "@5",
             Path::new("/tmp/a file"),
-            &Location {
+            Some(&Location {
                 line: 12,
                 column: None,
-            },
+            }),
         )
         .unwrap();
         assert!(cmd.get_args().any(|s| s == "+12"));

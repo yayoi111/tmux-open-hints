@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 unset TMUX TMUX_PANE DISPLAY WAYLAND_DISPLAY
 export TERM=xterm-256color SHELL=/bin/sh
 work=$(mktemp -d)
+# tmux reports the physical path, including /private on macOS.
+work=$(cd "$work" && pwd -P)
 inner() { tmux -S "$work/inside" -f /dev/null "$@"; }
 outer() { tmux -S "$work/outside" -f /dev/null "$@"; }
 cleanup() {
@@ -226,6 +228,19 @@ echo "Live hint followed scrolling output."
 if command -v python3 >/dev/null; then
     python3 -I -S tests/agent_links.py
     script="$PWD/scripts/agent-links.py"
+    shared_stop() {
+        HOME="$work" TMUX="$server" TMUX_PANE=%99999 python3 -I -S "$script" codex \
+            <<< "{\"hook_event_name\":\"Stop\",\"session_id\":\"$1\",\"last_assistant_message\":\"$2\"}" >/dev/null
+    }
+    check_document() {
+        local job result="$work/answer"
+        dry_jump test-ui "$pid" "$tty" "$pane" >"$result" 2>&1 &
+        job=$!
+        wait_for grep -qs "^FRAME $1 .* a " "$result"
+        dry_jump key "$pid" "$tty" a
+        wait "$job"
+        grep '^ACTION ' "$result" | grep -Fq "file://$work/${2:-demo%20file.html}"
+    }
     conversation=ae62c053-44fe-4a93-beca-789b15c6488e
     log="$work/.gemini/antigravity-cli/brain/$conversation/.system_generated/logs/transcript.jsonl"
     mkdir -p "$(dirname "$log")"
@@ -257,12 +272,7 @@ if command -v python3 >/dev/null; then
         if [[ "$agent" == codex ]]; then source_pane=%99999; fi
         HOME="$work" TMUX="$server" TMUX_PANE="$source_pane" python3 -I -S "$script" "${adapter[@]}" <<< "$payload" >/dev/null
         [[ $(inner show -pqv -t "$pane" @jump-agent-links) == "$agent "* ]]
-        dry_jump test-ui "$pid" "$tty" "$pane" >"$work/answer" 2>&1 &
-        job=$!
-        wait_for grep -qs 'FRAME 2 0 9 .* a ' "$work/answer"
-        dry_jump key "$pid" "$tty" a
-        wait "$job"
-        grep '^ACTION ' "$work/answer" | grep -Fq 'demo%20file.html'
+        check_document '2 0 9'
         outer send-keys C-b f
         wait_for visible 'a HTML demo'
         outer send-keys S
@@ -272,13 +282,135 @@ if command -v python3 >/dev/null; then
             dry_jump test-ui "$pid" "$tty" "$pane" >"$work/stale" 2>&1 &
             job=$!
             wait_for grep -qs FRAME "$work/stale"
-            HOME="$work" TMUX="$server" TMUX_PANE="$source_pane" python3 -I -S "$script" codex \
-                <<< '{"hook_event_name":"Stop","session_id":"test","last_assistant_message":"No files"}' >/dev/null
-            [[ -z $(inner show -pqv -t "$pane" @jump-agent-links) ]]
+            shared_stop test 'No files'
+            [[ $(inner show -pqv -t "$pane" @jump-agent-links) == *"|"* ]]
             dry_jump key "$pid" "$tty" a
             wait "$job"
             ! grep -q '^ACTION ' "$work/stale" || exit 1
         fi
         echo "Local document hook passed for $agent."
     done
+
+    # Register a document after it has scrolled off the screen, including
+    # the shared-server case where the original TMUX_PANE is stale.
+    cat > "$work/history.sh" <<'SH'
+printf 'Start\n  \033[4m\033[38;2;99;168;248mHTML preview\033[0m\n'
+printf '  https://example.org/scroll\n'
+for _ in {1..45}; do printf 'More output\n'; done
+printf 'The weekly report has finished rendering.\n'
+exec "$1" 60
+SH
+    inner new-window -n history bash "$work/history.sh" "$work/codex"
+    wait_for visible 'The weekly report has finished rendering.'
+    pane=$(inner display-message -p '#{pane_id}')
+    ! visible 'HTML preview' || exit 1
+    report="[HTML preview]($work/demo file.html)\nThe weekly report has finished rendering."
+    shared_stop scroll "$report"
+    [[ $(inner show -pqv -t "$pane" @jump-agent-links) == *"demo%20file.html"* ]]
+    inner copy-mode -t "$pane"
+    inner send-keys -t "$pane" -X history-top
+    wait_for visible 'HTML preview'
+    offset=$(inner display-message -p '#{scroll_position}')
+    [[ $offset -gt 0 ]]
+    shared_stop scroll "No new files."
+    check_document '2 1 12'
+    outer send-keys C-b f
+    wait_for visible 'a HTML preview'
+    outer send-keys A
+    wait_for copied "file://$work/demo%20file.html"
+    [[ $(inner display-message -p '#{scroll_position}') == "$offset" ]]
+    wait_for visible 'HTML preview'
+    dry_jump test-ui "$pid" "$tty" "$pane" >"$work/scroll-changed" 2>&1 &
+    job=$!
+    wait_for grep -qs FRAME "$work/scroll-changed"
+    inner send-keys -t "$pane" -X scroll-down
+    dry_jump key "$pid" "$tty" a || true
+    wait "$job"
+    ! grep -q '^ACTION ' "$work/scroll-changed" || exit 1
+    inner send-keys -t "$pane" -X cancel
+    echo 'Offscreen labels and tmux copy-mode scrolling passed.'
+
+    # A full-screen CLI keeps its own scrollback. Switch away during a turn
+    # and deliver its completion from a shared server with a stale pane ID.
+    cat > "$work/transcript.sh" <<'SH'
+printf '\033[?1049h\033[2;1H  Open \033[4m\033[38;2;99;168;248mHTML preview\033[0m here.\n'
+printf '\033[19;1HEarlier messages available. enter/esc latest'
+exec "$1" 60
+SH
+    inner new-window -n transcript bash "$work/transcript.sh" "$work/codex"
+    wait_for visible 'Earlier messages available'
+    pane=$(inner display-message -p '#{pane_id}')
+    [[ $(inner display-message -p '#{alternate_on}') == 1 ]]
+    shared_stop transcript "Open [HTML preview]($work/demo file.html) here."
+    inner new-window -n background sh -c 'echo "Another client window"; sleep 60'
+    wait_for visible 'Another client window'
+    shared_stop transcript "No additional attachments."
+    [[ -z $(inner show -pqv @jump-agent-links) ]]
+    [[ $(inner show -pqv -t "$pane" @jump-agent-links) == *"|codex "* ]]
+    inner select-window -t transcript
+    wait_for visible 'Earlier messages available'
+    check_document '7 1 12'
+    [[ $(head -1 "$work/answer" | tr -cd ';') == ';' ]]
+    echo 'Full-screen transcript and background completion passed.'
+
+    # A Markdown heading may be italic throughout, with only its link underlined.
+    inner new-window -n heading sh -c \
+        "printf 'Latest rankings\\n  \\033[1;3m\\033[38;2;194;134;63m### \\033[4m\\033[38;2;99;168;248mDashboard\\033[0m\\n'; exec '$work/codex' 60"
+    wait_for visible '### Dashboard'
+    pane=$(inner display-message -p '#{pane_id}')
+    shared_stop heading "Latest rankings\n### [Dashboard](<$work/demo file.html>)"
+    check_document '6 1 9'
+    echo 'Inline links in italic headings and angle-delimited paths passed.'
+
+    # Replay a saved answer after an overnight break. Keep the URI escaped
+    # for the opener, but check the decoded path again on every selection.
+    project="$work/"$'project-\xe2\x98\x85'
+    mkdir "$project"
+    doc="$project/change list.diff.txt"
+    touch "$doc"
+    inner new-window -c "$project" -n overnight sh -c \
+        "printf '  Open \\033[1;4m\\033[38;2;99;168;248mChanges\\033[0m here.\\n'; exec '$work/codex' 60"
+    wait_for visible 'Open Changes here.'
+    pane=$(inner display-message -p '#{pane_id}')
+    LC_ALL=C LANG=C shared_stop overnight "Open **[Changes](./change%20list.diff.txt)** here."
+    read -r owner deadline fields <<< "$(inner show -pqv -t "$pane" @jump-agent-links)"
+    inner set-option -p -t "$pane" @jump-agent-links "$owner $((deadline - 12 * 3600)) $fields"
+    check_document '7 0 7' 'project-%E2%98%85/change%20list.diff.txt'
+    dry_jump test-ui "$pid" "$tty" "$pane" >"$work/changed-file" 2>&1 &
+    job=$!
+    wait_for grep -qs FRAME "$work/changed-file"
+    chmod +x "$doc"
+    dry_jump key "$pid" "$tty" a || true
+    wait "$job"
+    ! grep -q '^ACTION ' "$work/changed-file" || exit 1
+    mv "$doc" "$work/retired"
+    dry_jump test-ui "$pid" "$tty" "$pane" >"$work/missing" 2>&1
+    grep -q 'No targets found' "$work/missing"
+    ln -s "$work/demo file.html" "$doc"
+    dry_jump test-ui "$pid" "$tty" "$pane" >"$work/symlink" 2>&1
+    grep -q 'No targets found' "$work/symlink"
+    echo 'Overnight text links and changed files passed.'
+
+    # A source label may itself look like a filename in the wrong directory.
+    # The registered path must reach EDITOR intact, without a line number.
+    mkdir "$work/source files"
+    source_path="$work/source files/agent-links.py"
+    touch "$source_path"
+    inner set-environment -t check TEST_EDITOR_LOG "$work/source-argv"
+    inner new-window -n source sh -c \
+        "printf '  Open \\033[1;4m\\033[38;2;99;168;248magent-links.py\\033[0m here.\\n'; exec '$work/codex' 60"
+    wait_for visible 'Open agent-links.py here.'
+    shared_stop source "Open [agent-links.py]($source_path) here."
+    outer send-keys C-b f
+    wait_for visible 'Openaagent-links.py here.'
+    outer send-keys A
+    wait_for copied "file://$work/source%20files/agent-links.py"
+    wait_for visible 'Open agent-links.py here.'
+    outer send-keys C-b f
+    wait_for visible 'Openaagent-links.py here.'
+    outer send-keys a
+    wait_for grep -qs '/agent-links.py$' "$work/source-argv"
+    printf '%s\n' '--' "$source_path" > "$work/source-expected"
+    cmp "$work/source-expected" "$work/source-argv"
+    echo 'Source links use EDITOR and copy the original URI.'
 fi

@@ -1,6 +1,6 @@
 //! Client identity and the mapping from pane cells to screen cells.
 use crate::agent_links::Links;
-use crate::scan::Hit;
+use crate::scan::Layout;
 use std::path::PathBuf;
 
 #[derive(Debug, PartialEq)]
@@ -44,19 +44,20 @@ pub struct View {
 
 impl View {
     /// Convert a pane-relative hit into visible coordinates for the native overlay.
-    pub fn position(&self, hit: &mut Hit) -> bool {
-        let x = hit.col + self.pane.left;
-        let y = hit.row + self.pane.top;
+    pub fn project(&self, layout: &mut Layout) -> bool {
+        let position = &mut layout.position;
+        let x = position.col + self.pane.left;
+        let y = position.row + self.pane.top;
         if x < self.pane.offset_x || y < self.pane.offset_y {
             return false;
         }
-        hit.col = x - self.pane.offset_x;
-        hit.row = y - self.pane.offset_y;
-        if hit.col >= self.grid.cols || hit.row >= self.grid.rows {
+        position.col = x - self.pane.offset_x;
+        position.row = y - self.pane.offset_y;
+        if position.col >= self.grid.cols || position.row >= self.grid.rows {
             return false;
         }
         // Wrapped rows start at the pane's left edge, which can be offscreen.
-        hit.spans.retain_mut(|span| {
+        layout.spans.retain_mut(|span| {
             let x = span.col + self.pane.left;
             let end = (x + span.width)
                 .saturating_sub(self.pane.offset_x)
@@ -66,6 +67,41 @@ impl View {
             span.width = end.saturating_sub(span.col);
             span.width > 0 && span.row < self.grid.rows
         });
-        !hit.spans.is_empty()
+        !layout.spans.is_empty()
+    }
+}
+
+#[cfg(test)]
+impl View {
+    /// A split pane with a partially scrolled client window.
+    pub fn fixture() -> Self {
+        View {
+            links: Default::default(),
+            client: Client {
+                tty: String::new(),
+                pid: 10,
+                session: "$1".into(),
+                window: "@1".into(),
+                pane: "%1".into(),
+                cwd: "/".into(),
+            },
+            grid: Grid {
+                cols: 80,
+                rows: 24,
+                cell_width: 17,
+                cell_height: 33,
+            },
+            pane: Viewport {
+                cols: 11,
+                rows: 3,
+                left: 13,
+                top: 5,
+                scroll: 0,
+                offset_x: 0,
+                offset_y: 2,
+                in_mode: false,
+                alternate: false,
+            },
+        }
     }
 }

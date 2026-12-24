@@ -1,12 +1,11 @@
 // A borderless tmux popup uses its own PTY. No input or escape sequences
 // are written to the program running in the source pane.
-use super::{Session, Step, TIMEOUT};
-use crate::scan::ESCAPES;
+use super::{Key, Renderer, Session};
+use crate::scan::{Layout, ESCAPES};
 use crate::tmux::{self, CaptureMode};
 use crate::Result;
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
-use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -88,50 +87,73 @@ fn paint_row(out: &mut String, row: &str, ranges: &[(usize, usize)], palette: &P
     }
 }
 
-fn render(session: &Session, raw: &str, colors: &Palette) -> String {
-    let v = &session.view.pane;
-    let mut ranges = vec![Vec::new(); v.rows];
-    let mut badges = String::new();
-    let mut occupied = vec![vec![false; v.cols]; v.rows];
-    for (hit, key) in session.visible() {
-        let n = key.len();
-        let right = hit.col + hit.badge_width;
-        let used = &mut occupied[hit.row];
-        let mut places = Vec::new();
-        if hit.before >= n {
-            places.push(hit.col - n - usize::from(hit.before > n));
+struct Popup {
+    raw: String,
+    colors: Palette,
+    cols: usize,
+    rows: usize,
+    input: io::StdinLock<'static>,
+    output: io::StdoutLock<'static>,
+}
+
+impl Renderer for Popup {
+    fn read_key(&mut self) -> Result<Option<Key>> {
+        let mut byte = [0u8; 1];
+        if self.input.read(&mut byte)? == 0 {
+            return Ok(None);
         }
-        if hit.after >= n {
-            places.push(right + usize::from(hit.after > n));
-        }
-        places.extend([hit.col, right.saturating_sub(n)]);
-        let Some(x) = places
-            .into_iter()
-            .find(|&x| x + n <= v.cols && !used[x..x + n].contains(&true))
-        else {
-            continue;
-        };
-        used[x..x + n].fill(true);
-        for span in &hit.spans {
-            ranges[span.row].push((span.col, span.col + span.width));
-        }
-        let _ = write!(
-            badges,
-            "\x1b[{};{}H{}{}\x1b[0m",
-            hit.row + 1,
-            x + 1,
-            colors.badge,
-            key
-        );
+        Ok(Some(Key::decode(&byte)))
     }
-    let mut out = String::from("\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J");
-    for (y, (row, spans)) in raw.split_terminator('\n').zip(&mut ranges).enumerate() {
-        spans.sort_unstable();
-        let _ = write!(out, "\x1b[{};1H", y + 1);
-        paint_row(&mut out, row, spans, colors);
+
+    fn redraw<'a>(&mut self, visible: impl Iterator<Item = (&'a Layout, &'a str)>) -> Result<()> {
+        let colors = &self.colors;
+        let raw = &self.raw;
+        let mut ranges = vec![Vec::new(); self.rows];
+        let mut badges = String::new();
+        let mut occupied = vec![vec![false; self.cols]; self.rows];
+        for (layout, key) in visible {
+            let position = layout.position;
+            let n = key.len();
+            let right = position.col + layout.badge_width;
+            let used = &mut occupied[position.row];
+            let mut places = Vec::new();
+            if layout.before >= n {
+                places.push(position.col - n - usize::from(layout.before > n));
+            }
+            if layout.after >= n {
+                places.push(right + usize::from(layout.after > n));
+            }
+            places.extend([position.col, right.saturating_sub(n)]);
+            let Some(x) = places
+                .into_iter()
+                .find(|&x| x + n <= self.cols && !used[x..x + n].contains(&true))
+            else {
+                continue;
+            };
+            used[x..x + n].fill(true);
+            for span in &layout.spans {
+                ranges[span.row].push((span.col, span.col + span.width));
+            }
+            let _ = write!(
+                badges,
+                "\x1b[{};{}H{}{}\x1b[0m",
+                position.row + 1,
+                x + 1,
+                colors.badge,
+                key
+            );
+        }
+        let mut out = String::from("\x1b[?25l\x1b[?7l\x1b[0m\x1b[2J");
+        for (y, (row, spans)) in raw.split_terminator('\n').zip(&mut ranges).enumerate() {
+            spans.sort_unstable();
+            let _ = write!(out, "\x1b[{};1H", y + 1);
+            paint_row(&mut out, row, spans, colors);
+        }
+        out.push_str(&badges);
+        self.output.write_all(out.as_bytes())?;
+        self.output.flush()?;
+        Ok(())
     }
-    out.push_str(&badges);
-    out
 }
 
 struct RawInput(libc::termios);
@@ -170,36 +192,20 @@ impl Drop for RawInput {
 
 pub fn popup(tty: &str, pane: &str) -> Result<()> {
     let (view, config) = tmux::read(tty, pane)?;
-    let (mut session, raw) = Session::start(view, config, CaptureMode::StyledPane)?;
-
-    let colors = Palette::new(&session.config.theme)?;
+    let (cols, rows) = (view.pane.cols, view.pane.rows);
+    let (session, raw) = Session::start(view, CaptureMode::StyledPane)?;
+    let colors = Palette::new(&config.theme)?;
     let _raw_input = RawInput::enter()?;
-    let mut input = io::stdin().lock();
-    let mut output = io::stdout().lock();
-    let mut redraw = true;
-    let start = Instant::now();
-    while start.elapsed() < TIMEOUT {
-        if redraw {
-            output.write_all(render(&session, &raw, &colors).as_bytes())?;
-            output.flush()?;
-            redraw = false;
-        }
-        let mut b = [0u8; 1];
-        if input.read(&mut b)? == 0 {
-            continue;
-        }
-        let key = match b[0] {
-            8 | 127 => "back",
-            c if c.is_ascii_alphabetic() => std::str::from_utf8(&b)?,
-            _ => break,
-        };
-        match session.press(key) {
-            Step::Choose(i) => return session.dispatch(i, false),
-            Step::Redraw => redraw = true,
-            Step::Cancel => break,
-        }
-    }
-    Ok(())
+    let mut popup = Popup {
+        raw,
+        colors,
+        cols,
+        rows,
+        input: io::stdin().lock(),
+        output: io::stdout().lock(),
+    };
+    popup.redraw(session.visible())?;
+    session.run(popup, false)
 }
 
 #[cfg(test)]

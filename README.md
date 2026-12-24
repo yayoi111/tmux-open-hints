@@ -71,6 +71,10 @@ Remove this line if you switch to TPM.
 | `Esc` or `Ctrl+c` | Cancel |
 | `prefix` then `T` | Choose a color if the key is free |
 
+To jump from scrollback, press `prefix` then `[`, scroll to the link, and
+press `prefix` then `f` without leaving copy mode. If a full-screen CLI
+manages its own history, scroll inside the CLI first.
+
 Hints disappear after 20 seconds. To use `prefix J` instead of `prefix f`,
 add `set -g @jump-key J` before TPM starts and reload the configuration.
 The plugin takes over the key you choose. It leaves an existing `prefix T`
@@ -111,6 +115,12 @@ extra setup.
 
 If you see an underlined label without a hint, check the
 [optional setup for Codex CLI, Claude Code, and Antigravity CLI](docs/agent-links.md).
+The helper can recover local document links from completed replies for up
+to 24 hours, including text files such as `refactor.diff.txt` and links
+that scrolled away before the reply finished.
+Recovered links to source files such as `agent-links.py`, unfamiliar file
+types and extensionless files such as `Makefile` open in `$EDITOR`. Common
+documents, images and media still use the system viewer.
 For other clients, see [integrating another CLI](docs/agent-links.md#integrating-another-cli).
 
 ### Editor

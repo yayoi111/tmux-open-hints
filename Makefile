@@ -11,7 +11,7 @@ endif
 bin:
 	mkdir -p $@
 
-bin/tmux-open-hints: Cargo.toml Cargo.lock $(wildcard src/*.rs src/render/*.rs) themes.txt Makefile | bin
+bin/tmux-open-hints: Cargo.toml Cargo.lock $(wildcard src/*.rs src/*/*.rs) themes.txt Makefile | bin
 	cargo build --release --locked --target-dir target
 	cp target/release/tmux-open-hints $@.new
 	mv $@.new $@
