@@ -41,6 +41,7 @@ active_theme() { [[ $(inner show -gqv @jump-theme) == "$1" ]]; }
 prefix_active() { [[ $(inner display-message -p '#{client_key_table}') == prefix ]]; }
 
 inner new-session -d -x 90 -y 22 -s check sh -c 'printf "Left pane\n"; sleep 90'
+inner set-option -g @jump-build-from-source on
 inner set-option -s set-clipboard off
 cat > "$work/pbcopy" <<'COPY'
 #!/bin/sh

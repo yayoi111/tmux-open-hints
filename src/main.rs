@@ -27,6 +27,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
+        ["--version"] => println!("tmux-open-hints {}", env!("CARGO_PKG_VERSION")),
         ["show", tty, pane, width, height] => {
             report(tty, tmux::open_popup(tty, pane, width, height));
         }

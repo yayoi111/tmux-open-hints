@@ -16,10 +16,10 @@ in your editor.
 
 ## Install with TPM
 
-Install the plugin on the machine that runs the tmux server. You need
-tmux 3.3a or later, Bash, GNU Make, Rust 1.85 or later, Cargo, and a linker.
-On macOS, the build also includes a transparent overlay if the Swift
-compiler is available.
+On macOS 12+ (Apple Silicon and Intel) and Linux (x86_64 and ARM64),
+**no Rust toolchain is needed**. The tmux server needs tmux 3.3a+, Bash,
+`curl` or `wget`, `tar` with gzip support, and `sha256sum` or `shasum`.
+The macOS download includes the transparent overlay.
 
 Add one line to `~/.tmux.conf` before [TPM](https://github.com/tmux-plugins/tpm)
 starts. If another plugin binds `prefix f`, put this line after that plugin
@@ -29,7 +29,7 @@ or [choose a different key](#keys).
 set -g @plugin 'yayoi111/tmux-open-hints'
 ```
 
-Press **prefix**, then **I** (uppercase) to install and build the plugin.
+Press **prefix**, then **I** (uppercase) to install the plugin.
 The default prefix is **Ctrl+b**. To try it, run this command inside tmux.
 
 ```sh
@@ -40,14 +40,21 @@ Press **prefix**, then **f**. Type the hint beside the URL to open it in
 your browser. Try the hint beside the file to open it in `$EDITOR`.
 
 To update, press **prefix**, then **U**, and select `tmux-open-hints`.
-The plugin rebuilds changed files when tmux reloads the configuration.
+The installer fetches the matching [release](https://github.com/yayoi111/tmux-open-hints/releases)
+and checks it against [SHA256SUMS](SHA256SUMS) in the plugin checkout
+before unpacking. Normal reloads reuse the cached build in `prebuilt/`.
+If installation fails, run `~/.tmux/plugins/tmux-open-hints/scripts/install.sh`
+to see the error. A failed download leaves the previous binary in place.
+
+To opt out of downloads, add `set -g @jump-build-from-source on` before
+TPM starts. This uses the [development tools](#development) and the local
+`bin/` directory. Other CPU architectures also use the source build.
 
 <details>
 <summary>Install without TPM</summary>
 
 ```sh
 git clone https://github.com/yayoi111/tmux-open-hints.git ~/.tmux/tmux-open-hints
-make -C ~/.tmux/tmux-open-hints
 ```
 
 Add this line near the end of `~/.tmux.conf` and reload the configuration.
@@ -230,6 +237,10 @@ to launch a viewer.
 
 ## Development
 
+Building from source needs GNU Make, Rust 1.85+, Cargo and a linker.
+On macOS, a local build includes the overlay if Swift is available.
+Use `set -g @jump-build-from-source on` to try local changes in tmux.
+
 [The TPM entry point](jump.tmux) starts [the Rust binary](src/main.rs).
 It reads the [active pane](src/tmux.rs) and [settings](src/config.rs),
 [scans visible text](src/scan.rs), and [assigns stable hints](src/tracking.rs).
@@ -251,6 +262,29 @@ make test    # Run unit tests and isolated tmux sessions
 make check   # Run rustfmt, Clippy, and ShellCheck
 ./bin/JumpOverlay --sample sample.png  # Render a macOS preview with sample text
 ```
+
+### Releases
+
+The maintainer builds on macOS with Swift, Rust, ShellCheck, tmux, Python 3
+and the GitHub CLI. Install the cross-compilation targets once.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin \
+  aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+make dist  # Local preview in target/dist, no GitHub changes
+```
+
+1. From a clean, committed branch based on current `main`, run
+   `make release VERSION=0.1.0` with a new version. This tests a separate
+   checkout, packages three archives and opens a PR with the version and
+   checksums. Keep `bin/releases/v0.1.0/` on this machine until publication.
+2. Review the diff and checksums. The protected `owner-review` environment
+   requires `@yayoi111` to approve the PR revision in **Actions → Review
+   deployments**. The check runs no PR code. Merge the approved PR as the owner.
+3. Immediately run `make publish VERSION=0.1.0` from the same checkout.
+   It checks the merge, source tree and local archives against `main`, then
+   publishes an immutable GitHub release. Until publication, fresh installs
+   of that version cannot download the archives. Only the owner can create tags.
 
 ## License
 

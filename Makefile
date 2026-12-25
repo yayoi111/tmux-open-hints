@@ -1,4 +1,4 @@
-.PHONY: all test check clean
+.PHONY: all test check dist release publish clean
 
 all: bin/tmux-open-hints
 
@@ -22,12 +22,21 @@ bin/JumpOverlay: $(wildcard macos/*.swift) Makefile | bin
 
 test: all
 	cargo test --release --locked
+	./tests/install.sh
 	./tests/terminal.sh
 
 check:
 	cargo fmt --check
 	cargo clippy --release --locked --all-targets -- -D warnings
-	shellcheck jump.tmux tests/terminal.sh
+	shellcheck jump.tmux scripts/*.sh tests/*.sh
+
+# Package locally without publishing. Only maintainers need the cross targets.
+dist:
+	./scripts/dist.sh
+
+# Prepare a PR first. Publishing requires the merged, owner-reviewed tree.
+release publish:
+	@./scripts/release.sh $@
 
 clean:
 	cargo clean --target-dir target
