@@ -1,0 +1,15 @@
+name: Owner review
+on:
+  pull_request:
+    branches: [main]
+
+# No checkout, secrets, build, tag or release permissions. The main ruleset
+# requires a successful deployment to this specific protected environment.
+permissions: {}
+jobs:
+  confirm:
+    name: Owner confirmation
+    runs-on: ubuntu-latest
+    environment: owner-review
+    steps:
+      - run: echo 'Owner confirmed this revision.'
