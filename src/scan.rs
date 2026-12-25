@@ -47,8 +47,31 @@ pub(crate) static ESCAPES: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 
+// Japanese prose can start immediately after a URL. A browser may already
+// have escaped the opening parenthesis when the URL is pasted back.
+fn before_url_note(raw: &str) -> &str {
+    static OPEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^(https?://[^?#]+?)(?:（|%ef%bc%88)").unwrap());
+    let Some(captures) = OPEN.captures(raw) else {
+        return raw;
+    };
+    let base = captures.get(1).unwrap().as_str();
+    let suffix = &raw[base.len()..];
+    // Keep balanced parentheses in names like "資料（案）.pdf". A numbered
+    // pull request ends at its number even for a short note like "（BE）".
+    let pull = base
+        .trim_end_matches('/')
+        .rsplit_once("/pull/")
+        .is_some_and(|(_, id)| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()));
+    if !pull && (suffix.contains('）') || suffix.to_ascii_lowercase().contains("%ef%bc%89")) {
+        return raw;
+    }
+    base
+}
+
 fn clean_url<'a>(prefix: &str, raw: &'a str) -> &'a str {
-    let mut s = raw.trim_end_matches(['.', ',', '!', ';', ':', '\u{201d}', '\u{2019}']);
+    let mut s =
+        before_url_note(raw).trim_end_matches(['.', ',', '!', ';', ':', '\u{201d}', '\u{2019}']);
     if prefix.ends_with('\'') {
         s = s.strip_suffix('\'').unwrap_or(s);
     }
@@ -270,9 +293,10 @@ pub fn scan_with_links(
                 add(*s, *e, url, TargetKind::EditorFile);
                 continue;
             }
-            // CLI auto-linkers sometimes include closing prose in both the
-            // OSC 8 URI and label. Only trim when they are the same text.
-            if &text[*s..*e] == url {
+            // An auto-linker may escape the note in its OSC 8 URI but show
+            // literal text. Never trim the destination behind a named link.
+            let label = &text[*s..*e];
+            if label == url || before_url_note(label) == before_url_note(url) {
                 let raw = TOKENS
                     .find(url)
                     .filter(|m| m.start() == 0)
@@ -350,6 +374,50 @@ mod tests {
             assert_eq!(hit.target.value, want);
             let col = line[..line.find(want).unwrap()].width();
             assert_eq!(spans(hit), [(col, 0, want.width())]);
+        }
+    }
+
+    #[test]
+    fn fullwidth_notes_end_the_url_and_underline() {
+        assert_eq!(
+            sample("https://example.org/guide（see details）")[0]
+                .target
+                .value,
+            "https://example.org/guide"
+        );
+        let url = "https://github.com/example/repo/pull/12345";
+        for note in ["（BE changes）", "%EF%BC%88BE", "%ef%bc%88BE", "（BE）"] {
+            let plain = format!("  {url}{note}\n");
+            let styled = format!("  \x1b[4m{url}\x1b[0m{note}\n");
+            let hits = scan(&styled, &plain, 100, 1).unwrap();
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0].target.value, url);
+            assert_eq!(spans(&hits[0]), [(2, 0, url.len())]);
+        }
+        let uri = format!("{url}%EF%BC%88BE");
+        for visible in [&uri, &format!("{url}（BE")] {
+            let marked = format!("\x1b]8;;{uri}\x1b\\{visible}\x1b]8;;\x1b\\\n");
+            let hits = scan(&marked, &format!("{visible}\n"), 100, 1).unwrap();
+            assert_eq!(hits[0].target.value, url);
+            assert_eq!(spans(&hits[0]), [(0, 0, url.len())]);
+        }
+        let named = format!("\x1b]8;;{uri}\x1b\\PR\x1b]8;;\x1b\\\n");
+        let hits = scan(&named, "PR\n", 100, 1).unwrap();
+        assert_eq!(hits[0].target.value, uri);
+        assert_eq!(spans(&hits[0]), [(0, 0, 2)]);
+    }
+
+    #[test]
+    fn fullwidth_characters_in_destinations_are_preserved() {
+        for url in [
+            "https://example.org/%EF%BC%A1",
+            "https://example.org/資料（案）.pdf",
+            "https://example.org/docs%EF%BC%88v2%EF%BC%89",
+            "https://example.org/search?q=%EF%BC%88BE",
+            "https://example.org/pull/42#note（BE",
+            "file:///tmp/notes%EF%BC%88BE",
+        ] {
+            assert_eq!(sample(url)[0].target.value, url);
         }
     }
 
