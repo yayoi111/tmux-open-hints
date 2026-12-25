@@ -353,6 +353,30 @@ SH
     [[ $(head -1 "$work/answer" | tr -cd ';') == ';' ]]
     echo 'Full-screen transcript and background completion passed.'
 
+    # The first reply with links can finish before this session has a pane
+    # mapping. Codex renders Markdown dashes as bullets with styled labels.
+    touch "$work/notes.md"
+    inner new-window -n bullets -c "$work" sh -c \
+        "printf '\\033[?1049h  • \\033[4m\\033[38;2;99;168;248m性能レポート\\033[0m\\n  • \\033[4m計測メモ\\033[0m\\n'; exec '$work/codex' 60"
+    wait_for visible '計測メモ'
+    pane=$(inner display-message -p '#{pane_id}')
+    inner new-window -n unrelated -c "$work" sh -c "echo 'Different conversation'; exec '$work/codex' 60"
+    wait_for visible 'Different conversation'
+    message='- [性能レポート](./demo%20file.html)\n- [計測メモ](./notes.md)'
+    HOME="$work" TMUX="$server" TMUX_PANE=%99999 python3 -I -S "$script" codex \
+        <<< "{\"hook_event_name\":\"Stop\",\"session_id\":\"bullets\",\"cwd\":\"$work\",\"last_assistant_message\":\"$message\"}" >/dev/null
+    [[ -z $(inner show -pqv @jump-agent-links) ]]
+    [[ $(inner show -pqv -t "$pane" @jump-agent-links) == *"demo%20file.html"*"notes.md"* ]]
+    inner select-window -t bullets
+    wait_for visible '性能レポート'
+    check_document '4 0 12'
+    outer send-keys C-b f
+    wait_for visible '•s計測メモ'
+    outer send-keys S
+    wait_for copied "file://$work/notes.md"
+    wait_for visible '性能レポート'
+    echo 'First Codex links in a background window and Japanese list labels passed.'
+
     # A Markdown heading may be italic throughout, with only its link underlined.
     inner new-window -n heading sh -c \
         "printf 'Latest rankings\\n  \\033[1;3m\\033[38;2;194;134;63m### \\033[4m\\033[38;2;99;168;248mDashboard\\033[0m\\n'; exec '$work/codex' 60"

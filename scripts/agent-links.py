@@ -15,6 +15,7 @@ from urllib.parse import unquote
 
 OPTION = "@jump-agent-links"
 MAX_TAIL = 64 * 1024
+RENDER_DELAYS = (0, 0.08, 0.2)
 # Keep the original wire timestamp so existing panes remain usable. After
 # this deadline the reader checks the file again before offering a hint.
 FRESH_FOR = 15 * 60
@@ -202,7 +203,42 @@ def pane_directory(pane):
         return None
 
 
-def target(adapter, token):
+def pane_candidates(adapter, rows):
+    candidates = set()
+    for row in rows:
+        pane, _, details = row.partition(" ")
+        command, _, mode = details.rpartition(" ")
+        if mode in ("0", "copy-mode") and re.fullmatch(adapter.pattern, command):
+            candidates.add((pane, command))
+    return candidates
+
+
+def codex_candidates(rows, active, cwd, links):
+    """Identify a first linked reply even if the user switched windows."""
+    project = os.path.realpath(cwd)
+    nearby = set()
+    for pane, command in pane_candidates(ADAPTERS["codex"], rows):
+        path = pane_directory(pane)
+        if path and os.path.realpath(path) == project:
+            nearby.add((pane, command))
+
+    # A single active pane already gets a reply check, including offscreen links.
+    if not nearby or (len(nearby) == 1 and nearby <= active):
+        return nearby
+    expected = list(links)
+    for delay in RENDER_DELAYS:
+        time.sleep(delay)
+        matches = set()
+        for pane, command in nearby:
+            raw = tmux("capture-pane", "-epJ", "-t", pane)
+            if matching_labels(links, raw) == expected:
+                matches.add((pane, command))
+        if matches:
+            return matches
+    return active & nearby
+
+
+def target(adapter, token, cwd=None, links=None):
     # Prefer the launching pane. A shared CLI server may inherit a dead pane ID.
     fmt = "#{pane_id} #{pane_current_command} #{?pane_in_mode,#{pane_mode},0}"
     source = os.environ.get("TMUX_PANE")
@@ -215,13 +251,13 @@ def target(adapter, token):
         # Match the session inside tmux without reading other panes' links.
         known = "#{m:* " + token + " *,#{@jump-agent-links}}"
         exact = tmux("list-panes", "-a", "-f", known, "-F", fmt).splitlines()
-    rows = exact or tmux("list-clients", "-F", fmt).splitlines()
-    candidates = set()
-    for row in rows:
-        pane, _, details = row.partition(" ")
-        command, _, mode = details.rpartition(" ")
-        if mode in ("0", "copy-mode") and re.fullmatch(adapter.pattern, command):
-            candidates.add((pane, command))
+    if exact:
+        candidates = pane_candidates(adapter, exact)
+    else:
+        clients = tmux("list-clients", "-F", fmt).splitlines()
+        candidates = pane_candidates(adapter, clients)
+        if adapter is ADAPTERS["codex"] and cwd and links and len(links) > 1:
+            candidates = codex_candidates(rows, candidates, cwd, links)
     if len(candidates) == 1:
         return candidates.pop()
     return None
@@ -284,9 +320,13 @@ def underlined_labels(raw):
             heading = True
 
 
+def matching_labels(links, raw):
+    return [s for s in underlined_labels(raw) if s in links]
+
+
 def in_reply(message, links, raw):
     """Verify a shared server's active pane even if the label scrolled away."""
-    matches = [s for s in underlined_labels(raw) if s in links]
+    matches = matching_labels(links, raw)
     if len(links) > 1 and matches == list(links):
         return True
 
@@ -364,7 +404,7 @@ def verify_reply(pane, message, links):
     """Allow the CLI to finish rendering before checking an unknown pane."""
     if not links:
         return False
-    for delay in (0, 0.08, 0.2):
+    for delay in RENDER_DELAYS:
         time.sleep(delay)
         if in_reply(message, links, tmux("capture-pane", "-epJ", "-t", pane)):
             return True
@@ -384,16 +424,18 @@ def update(agent, event, expected_command=None):
 
 
 def save_reply(adapter, token, message, cwd=None):
-    owner = target(adapter, token)
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        cwd = None
+    links = documents(message, cwd) if cwd and adapter is ADAPTERS["codex"] else None
+    owner = target(adapter, token, cwd, links)
     if not owner:
         return
     pane, command = owner
     previous = tmux("show-options", "-pqv", "-t", pane, OPTION)
     option = LinkOption(command, token, int(time.time()))
     history = list(option.recent(previous))
-    if not isinstance(cwd, str) or not os.path.isabs(cwd):
-        cwd = None
-    links = documents(message, cwd, fallback_cwd=lambda: pane_directory(pane))
+    if links is None:
+        links = documents(message, cwd, fallback_cwd=lambda: pane_directory(pane))
     # Never attach an unseen reply to an arbitrary active pane.
     direct = pane == os.environ.get("TMUX_PANE")
     if not direct and not history and not verify_reply(pane, message, links):
@@ -401,7 +443,7 @@ def save_reply(adapter, token, message, cwd=None):
     # The user can scroll back later. Visibility and uniqueness are checked
     # against the selected viewport by the plugin, including on dispatch.
     value = option.encode(links, history)
-    if value == previous or target(adapter, token) != owner:
+    if value == previous or target(adapter, token, cwd, links) != owner:
         return
     if tmux("show-options", "-pqv", "-t", pane, OPTION) != previous:
         return

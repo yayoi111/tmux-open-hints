@@ -154,6 +154,57 @@ class AgentLinks(unittest.TestCase):
         with patch.dict(target.__globals__, tmux=lambda *args: "%42 codex copy-mode"):
             self.assertEqual(target(adapter_for("codex"), "thread"), ("%42", "codex"))
 
+    def test_first_codex_links_in_a_background_window(self):
+        update = bridge["update"]
+        (self.home / "notes.md").touch()
+        message = "- [性能レポート](./demo%20file.html)\n- [計測メモ](./notes.md)"
+        event = dict(hook_event_name="Stop", session_id="new", cwd=str(self.home),
+                     last_assistant_message=message)
+        first = "  • \033[4m\033[38;2;99;168;248m性能レポート\033[0m"
+        second = "  • \033[4m計測メモ\033[0m"
+        rendered = first + "\n" + second
+        self.assertEqual(list(documents(message, self.home)), ["性能レポート", "計測メモ"])
+
+        def run(background, active="", changed=False):
+            captures = []
+            writes = []
+
+            def tmux(*args):
+                if args[0] == "list-panes":
+                    if "-f" in args:
+                        return ""
+                    return "%1 codex 0\n%2 codex 0\n%3 codex 0\n%4 sh 0\n%1 codex 0"
+                if args[0] == "list-clients":
+                    return "%2 codex 0"
+                pane = args[args.index("-t") + 1]
+                if args[0] == "display-message":
+                    return str(self.home / "other" if pane == "%3" else self.home)
+                if args[0] == "capture-pane":
+                    self.assertIn(pane, ("%1", "%2"))
+                    captures.append(pane)
+                    if pane == "%2":
+                        return rendered if changed and captures.count(pane) > 1 else active
+                    return background
+                if args[0] == "set-option":
+                    writes.append((pane, args[-1]))
+                else:
+                    self.assertEqual(args[0], "show-options")
+                return ""
+
+            with patch.dict(update.__globals__, tmux=tmux), patch("time.sleep"):
+                update("codex", event)
+            return writes
+
+        [(pane, record)] = run(rendered)
+        self.assertEqual(pane, "%1")
+        self.assertIn(self.file.as_uri(), record)
+        self.assertIn((self.home / "notes.md").as_uri(), record)
+        self.assertFalse(run(rendered, rendered))
+        self.assertFalse(run(rendered, changed=True))
+        self.assertFalse(run(first))
+        self.assertFalse(run(second + "\n" + first))
+        self.assertFalse(run(rendered + "\n" + second))
+
     def test_shared_server_requires_evidence_for_an_offscreen_link(self):
         matches = bridge["in_reply"]
         links = documents(self.message)

@@ -153,9 +153,14 @@ callback, the plugin cannot infer a file from the label alone.
   after the heading marker (`### `). An underline on the entire italic
   heading does not qualify as a link.
 - A shared CLI server may inherit a stale pane ID. The helper first
-  checks for a pane associated with that session. For an unknown session
-  it needs one active candidate and matching reply text or multiple
-  labels in order. If the match is uncertain, it skips the update.
+  checks for a pane associated with that session. For an unknown session,
+  it can verify a single active pane using reply text or multiple labels
+  in order. When Codex reports a working directory and at least two valid
+  local links, the helper also checks visible text in other Codex panes
+  in that directory. This covers a first linked reply that finishes
+  after you switch windows. All the link labels must be underlined and
+  appear once in order to identify a background pane. If multiple panes
+  match, the helper skips the update.
 - The normal screen uses the latest answer. In tmux copy mode and on
   the alternate screen used by full-screen CLIs, recent replies from
   the same session are eligible. If a label has different destinations
